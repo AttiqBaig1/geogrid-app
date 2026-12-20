@@ -14,6 +14,7 @@ Without a login, or with "Use demo data" ticked, scans use made-up data and cost
 
 ## Features
 
+- Find the business by name and full address, or straight from a Google Maps link, CID or Place ID
 - Grids from 3×3 to 15×15, in km or miles, desktop or mobile results
 - Live mode (~1 minute, $0.002 per point) or Standard mode (~5–15 minutes, $0.0006 per point)
 - Up to 5 keywords per scan

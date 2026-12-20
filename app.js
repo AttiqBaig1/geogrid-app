@@ -197,27 +197,91 @@ function gridPoints(center, size, spacing, unit) {
       out.push({ i: row * size + col, row, col, ring: Math.max(Math.abs(row - half), Math.abs(col - half)), ...offset(center, (col - half) * step, (half - row) * step) });
   return out;
 }
-async function geocode(q) {
+const COUNTRIES = [
+  { code: 2586, name: "Pakistan" }, { code: 2784, name: "United Arab Emirates" }, { code: 2682, name: "Saudi Arabia" },
+  { code: 2840, name: "United States" }, { code: 2826, name: "United Kingdom" }, { code: 2124, name: "Canada" },
+  { code: 2036, name: "Australia" }, { code: 2356, name: "India" },
+];
+const countryName = (code) => COUNTRIES.find((c) => c.code === +code)?.name || "";
+
+async function geocodeOnce(q) {
   const res = await fetch("https://nominatim.openstreetmap.org/search?format=json&limit=1&q=" + encodeURIComponent(q), { headers: { "Accept-Language": "en" } });
   if (!res.ok) throw new Error("Location search isn't answering. Try again in a moment.");
   const j = await res.json();
-  if (!j.length) throw new Error(`No place called "${q}" was found. Try the city name with the country.`);
-  return { lat: +j[0].lat, lng: +j[0].lon, label: j[0].display_name };
+  return j.length ? { lat: +j[0].lat, lng: +j[0].lon, label: j[0].display_name } : null;
 }
-function parseInput(raw) {
+/** Finds an address; if the full street address isn't known, tries it with the first parts removed. */
+async function geocode(q, country) {
+  const parts = q.split(",").map((s) => s.trim()).filter(Boolean);
+  const withCountry = (s) => (country && !norm(s).includes(norm(country)) ? `${s}, ${country}` : s);
+  for (let k = 0; k < Math.max(1, parts.length); k++) {
+    const attempt = parts.slice(k).join(", ") || q;
+    const hit = await geocodeOnce(withCountry(attempt));
+    if (hit) return { ...hit, exact: k === 0 };
+    if (k < parts.length - 1) await sleep(1100); // Nominatim asks for at most one request a second
+  }
+  throw new Error(`Couldn't find "${q}" on the map. Check the spelling, or add the city.`);
+}
+
+/** Reads a Google Maps link, a CID, a Place ID, or "lat, lng". */
+function parseLookup(raw) {
   const text = raw.trim();
   const NUM = String.raw`(-?\d{1,3}\.\d+)`;
-  const c = text.match(new RegExp(`^${NUM}\\s*,\\s*${NUM}$`));
-  if (c) return { lat: +c[1], lng: +c[2] };
+  const out = {};
+  if (!text) return out;
+  if (/^https?:\/\/(maps\.app\.goo\.gl|goo\.gl\/maps|g\.co\/kgs)/i.test(text)) { out.short = true; return out; }
+  const coords = text.match(new RegExp(`^${NUM}\\s*,\\s*${NUM}$`));
+  if (coords) return { lat: +coords[1], lng: +coords[2] };
+  const pid = text.match(/(?:place_id[:=]|query_place_id=|!1s|^)((?:ChIJ|GhIJ|EiI|Ei)[\w-]{10,})/);
+  if (pid) out.placeId = pid[1];
+  const cid = text.match(/(?:^cid:|^|[?&](?:cid|ludocid)=)(\d{6,22})(?:$|[&#])/i);
+  if (cid) out.cid = cid[1];
+  const fid = text.match(/0x[0-9a-f]+:(0x[0-9a-f]+)/i);
+  if (!out.cid && fid) { try { out.cid = BigInt(fid[1]).toString(); } catch {} }
   if (/^https?:\/\//i.test(text)) {
-    const out = {};
     const name = text.match(/\/maps\/place\/([^/@?]+)/);
     if (name) { try { out.name = decodeURIComponent(name[1].replace(/\+/g, " ")); } catch { out.name = name[1].replace(/\+/g, " "); } }
     const p = text.match(new RegExp(`!3d${NUM}!4d${NUM}`)) || text.match(new RegExp(`@${NUM},${NUM}`));
     if (p) { out.lat = +p[1]; out.lng = +p[2]; }
-    return out;
+    out.link = true;
   }
-  return { name: text };
+  return out;
+}
+// Kept for older code paths.
+const parseInput = (raw) => { const p = parseLookup(raw); return p.link || p.lat != null ? p : { name: raw.trim() }; };
+
+/** How alike two business names are, 0–1. */
+function nameScore(a, b) {
+  const A = new Set(norm(a).split(" ").filter((w) => w.length > 1)), B = new Set(norm(b).split(" ").filter((w) => w.length > 1));
+  if (!A.size || !B.size) return 0;
+  let hit = 0;
+  for (const w of A) if (B.has(w)) hit++;
+  return hit / Math.max(A.size, B.size);
+}
+
+/** One business by CID or Place ID, from DataForSEO's Google Business info. */
+async function lookupById(id, at, countryCode, lang) {
+  const task = {
+    keyword: id.placeId ? `place_id:${id.placeId}` : `cid:${id.cid}`,
+    language_code: lang || "en",
+    ...(at ? { location_coordinate: `${coord7(at.lat)},${coord7(at.lng)},5000` } : { location_code: +countryCode || 2840 }),
+  };
+  const json = await dfs("/business_data/google/my_business_info/live", [task]);
+  const t = json.tasks?.[0];
+  if (t && t.status_code !== 20000 && t.status_code !== 40102) throw new Error(t.status_message || "The lookup failed.");
+  const items = (t?.result?.[0]?.items || []).filter((it) => it.latitude != null);
+  return items.map(placeFromItem);
+}
+
+/** Businesses on Google Maps matching a name around a point, best match first. */
+async function searchNear(name, at, lang, zoom = 15) {
+  const json = await dfs("/serp/google/maps/live/advanced", [{ keyword: name, location_coordinate: `${coord7(at.lat)},${coord7(at.lng)},${zoom}z`, language_code: lang || "en", depth: 20 }]);
+  return itemsToPlaces(json.tasks?.[0]?.result?.[0]?.items)
+    .filter((p) => p.lat != null)
+    .map((p) => ({ ...p, dist: distanceKm(at, p), match: nameScore(name, p.name) }))
+    .map((p) => ({ ...p, score: p.match * 3 - Math.min(p.dist, 20) * 0.15 }))
+    .sort((x, y) => y.score - x.score || x.dist - y.dist)
+    .slice(0, 8);
 }
 
 /* ───────────────────────── demo data ───────────────────────── */
@@ -753,7 +817,7 @@ function drawThumb(cv, g) {
 
 /* ───────────────────────── sheet: new scan ───────────────────────── */
 
-let draft = { business: null, keywords: [], size: 7, spacing: 1, unit: "km", zoom: 14, device: "desktop", lang: "en", mode: "live", ...store.get("gg.draft", {}) };
+let draft = { business: null, keywords: [], size: 7, spacing: 1, unit: "km", zoom: 14, device: "desktop", lang: "en", mode: "live", country: 2586, findBy: "address", ...store.get("gg.draft", {}) };
 if (!GRID_SIZES.includes(draft.size)) draft.size = 7;
 let picks = [];
 
@@ -766,24 +830,51 @@ function previewGrid() {
   fitPoints(pts);
 }
 
+function bizCard(b) {
+  const maps = b.cid ? `https://www.google.com/maps?cid=${encodeURIComponent(b.cid)}` : b.placeId ? `https://www.google.com/maps/place/?q=place_id:${encodeURIComponent(b.placeId)}` : null;
+  return `<div class="chosen"><span class="pinmark">${ICON.pin}</span><div class="chosen-body"><b>${esc(b.name)}</b><span>${esc(b.address || `${b.lat}, ${b.lng}`)}</span>${b.rating != null ? `<span>${fmt(b.rating)} ★ (${fmt(b.reviews || 0, 0)} reviews)${b.category ? `, ${esc(b.category)}` : ""}</span>` : ""}
+    ${b.cid || b.placeId ? `<span class="ids">${b.cid ? `CID ${esc(b.cid)}` : ""}${b.cid && b.placeId ? "<br>" : ""}${b.placeId ? `Place ID ${esc(b.placeId)}` : ""}</span>` : ""}
+    ${maps ? `<a href="${maps}" target="_blank" rel="noopener" class="small-link">Open on Google Maps</a>` : ""}</div><button class="btn sm" id="bizChange">Change</button></div>`;
+}
+
 function renderNew() {
   const b = draft.business;
   const demo = isDemo();
+  const how = draft.findBy === "id" ? "id" : "address";
+  const countryOpts = COUNTRIES.map((c) => `<option value="${c.code}" ${+draft.country === c.code ? "selected" : ""}>${c.name}</option>`).join("");
   $("#sheet").innerHTML = `
     <div class="sheet-head">
       <h1>New grid scan</h1>
       <p class="lede">See where a business ranks on Google Maps from every point around it.</p>
-      ${demo ? `<div class="note warn">Demo data is on: results are made up and free. <a href="#/settings">Connect DataForSEO</a> for real rankings.</div>` : ""}
+      ${demo ? `<div class="note warn">Demo data is on, so businesses and results are made up. <a href="#/settings">Connect DataForSEO</a> to find real listings.</div>` : ""}
     </div>
     <div class="sheet-body">
       <div class="step ${b ? "done" : ""}">
         <p class="step-title"><span class="n">1</span>Business</p>
-        ${b ? `<div class="chosen"><span class="pinmark">${ICON.pin}</span><div><b>${esc(b.name)}</b><span>${esc(b.address || `${b.lat}, ${b.lng}`)}</span>${b.rating != null ? `<span>${fmt(b.rating)} ★ (${fmt(b.reviews || 0, 0)} reviews)${b.category ? `, ${esc(b.category)}` : ""}</span>` : ""}</div><button class="btn sm" id="bizChange">Change</button></div>` : `
-          <label for="bizName">Business name <span class="hint">or Google Maps link</span></label>
-          <input type="text" id="bizName" placeholder="Smile Dental Clinic">
-          <label for="bizCity">City or area</label>
-          <input type="text" id="bizCity" placeholder="Multan, Pakistan" value="${esc(draft.city || "")}">
-          <button class="btn block" id="bizSearch" style="margin-top:12px">Find business</button>
+        ${b ? bizCard(b) : `
+          <div class="seg" id="findBy" role="tablist" aria-label="Find the business by">
+            <button data-v="address" class="${how === "address" ? "on" : ""}">Name and address</button>
+            <button data-v="id" class="${how === "id" ? "on" : ""}">Maps link, CID or Place ID</button>
+          </div>
+          ${how === "address" ? `
+            <label for="bizName">Business name <span class="hint">as it appears on Google Maps</span></label>
+            <input type="text" id="bizName" placeholder="Smile Dental Clinic" value="${esc(draft.findName || "")}">
+            <label for="bizAddr">Address</label>
+            <input type="text" id="bizAddr" placeholder="12 Bosan Road, Gulgasht Colony, Multan" value="${esc(draft.findAddr || draft.city || "")}">
+            <p class="hint" style="margin:6px 0 0">The full street address works best. The search looks for the name right there and lists the closest matches first.</p>
+          ` : `
+            <label for="bizId">Google Maps link, CID or Place ID</label>
+            <input type="text" id="bizId" placeholder="https://www.google.com/maps/place/… or 1234567890123456789" value="${esc(draft.findId || "")}" spellcheck="false">
+            <details class="help"><summary>Where do I find these?</summary>
+              <ul>
+                <li><b>Maps link:</b> open the business on Google Maps in a computer browser and copy the address bar. Short links (maps.app.goo.gl) don't carry the ID: open them first, then copy the long link.</li>
+                <li><b>CID:</b> the long number in a link like google.com/maps?cid=…, or in "ludocid=" on Google Search.</li>
+                <li><b>Place ID:</b> starts with "ChIJ". Google's Place ID Finder shows it for any business.</li>
+              </ul>
+            </details>`}
+          <label for="bizCountry">Country</label>
+          <select id="bizCountry">${countryOpts}</select>
+          <button class="btn primary block" id="bizSearch" style="margin-top:14px">${how === "id" ? "Look up business" : "Find business"}</button>
           <div id="bizMsg"></div>
           <div class="picks" id="picks"></div>`}
       </div>
@@ -840,7 +931,7 @@ function renderNew() {
     const span = draft.spacing * (draft.size - 1);
     $("#gDesc").textContent = `${draft.size * draft.size} points covering ${fmt(span, 1)} × ${fmt(span, 1)} ${draft.unit === "mi" ? "miles" : "km"}.`;
     const n = draft.size * draft.size * Math.max(1, draft.keywords.length);
-    $("#costLabel").textContent = `${n} searches${draft.keywords.length > 1 ? ` for ${draft.keywords.length} keywords` : ""}`;
+    $("#costLabel").textContent = `This scan: ${n} searches${draft.keywords.length > 1 ? `, ${draft.keywords.length} keywords` : ""}`;
     $("#cost").textContent = isDemo() ? "Free (demo)" : `about ${money(n * PRICE[draft.mode])}`;
     previewGrid();
   }
@@ -850,59 +941,91 @@ function renderNew() {
 
   if (b) {
     $("#bizChange").onclick = () => { draft.business = null; picks = []; renderNew(); };
-  } else {
-    const showPicks = () => {
-      $("#picks").innerHTML = picks.map((r, k) => `<button class="pick" data-k="${k}"><b>${esc(r.name)}</b><span class="addr">${esc(r.address || "")}</span>${r.rating != null ? `<span class="stars">${fmt(r.rating)} ★<br>${fmt(r.reviews || 0, 0)}</span>` : ""}</button>`).join("");
-      $$("#picks .pick").forEach((el) => {
-        el.onclick = () => { draft.business = picks[+el.dataset.k]; picks = []; renderNew(); };
-        el.onmouseenter = () => { const r = picks[+el.dataset.k]; map.panTo([r.lat, r.lng]); };
-      });
-      bizLayer.clearLayers();
-      for (const r of picks) L.marker([r.lat, r.lng], { icon: bizIcon() }).bindTooltip(esc(r.name)).addTo(bizLayer);
-      if (picks.length) fitPoints(picks);
-    };
-    showPicks();
-    const find = async () => {
-      const name = $("#bizName").value.trim(), city = $("#bizCity").value.trim();
-      const msg = (cls, t) => ($("#bizMsg").innerHTML = t ? `<div class="note ${cls}">${t}</div>` : "");
-      if (!name) return msg("err", "Type the business name, or paste its Google Maps link.");
-      draft.city = city; store.set("gg.draft", draft);
-      const btn = $("#bizSearch");
-      btn.disabled = true; btn.textContent = "Searching…"; msg("", "");
-      try {
-        const parsed = parseInput(name);
-        let at = parsed.lat != null ? { lat: parsed.lat, lng: parsed.lng } : null;
-        if (!at) {
-          if (!city) throw new Error("Add the city or area so the search knows where to look.");
-          at = await geocode(city);
-        }
-        const query = parsed.name || (parsed.lat != null ? "" : name);
-        if (!query) picks = [{ key: `manual:${at.lat},${at.lng}`, name: "Pinned location", address: `${at.lat}, ${at.lng}`, lat: at.lat, lng: at.lng }];
-        else if (isDemo()) picks = demoBusinesses(query, at);
-        else {
-          const json = await dfs("/serp/google/maps/live/advanced", [{ keyword: query, location_coordinate: `${coord7(at.lat)},${coord7(at.lng)},13z`, language_code: draft.lang || "en", depth: 10 }]);
-          picks = itemsToPlaces(json.tasks?.[0]?.result?.[0]?.items).filter((p) => p.lat != null).slice(0, 8);
-          if (!picks.length) throw new Error("No matching business there. Try the exact name shown on Google Maps.");
-        }
-        showPicks();
-        msg("", picks.length > 1 ? "Pick the right listing." : "");
-      } catch (e) { msg("err", esc(e.message)); }
-      btn.disabled = false; btn.textContent = "Find business";
-    };
-    $("#bizSearch").onclick = find;
-    $$("#bizName,#bizCity").forEach((el) => el.addEventListener("keydown", (e) => { if (e.key === "Enter") find(); }));
+    return wireRun();
   }
 
-  $("#run").onclick = () => {
-    refresh();
-    const msg = (t) => ($("#runMsg").innerHTML = `<div class="note err">${t}</div>`);
-    if (!draft.business) return msg("Choose the business first.");
-    if (!draft.keywords.length) { $("#kw").focus(); return msg("Add at least one keyword."); }
-    const g = newGroup(draft);
-    saveGroup(g);
-    location.hash = "#/scan/" + g.id;
-    runGroup(g);
+  $$("#findBy button").forEach((btn) => (btn.onclick = () => { draft.findBy = btn.dataset.v; picks = []; store.set("gg.draft", draft); renderNew(); }));
+  const showPicks = () => {
+    $("#picks").innerHTML = picks.map((r, k) => `<button class="pick" data-k="${k}"><b>${esc(r.name)}</b><span class="addr">${esc(r.address || "")}${r.category ? ` · ${esc(r.category)}` : ""}</span>${r.dist != null ? `<span class="addr">${r.dist < 1 ? Math.round(r.dist * 1000) + " m" : fmt(r.dist, 1) + " km"} from the address${r.match >= 0.99 ? ", same name" : ""}</span>` : ""}${r.rating != null ? `<span class="stars">${fmt(r.rating)} ★<br>${fmt(r.reviews || 0, 0)}</span>` : ""}</button>`).join("");
+    $$("#picks .pick").forEach((el) => {
+      el.onclick = () => { const { dist, match, score, ...biz } = picks[+el.dataset.k]; draft.business = biz; picks = []; renderNew(); };
+      el.onmouseenter = () => { const r = picks[+el.dataset.k]; map.panTo([r.lat, r.lng]); };
+    });
+    bizLayer.clearLayers();
+    for (const r of picks) L.marker([r.lat, r.lng], { icon: bizIcon() }).bindTooltip(esc(r.name)).addTo(bizLayer);
+    if (picks.length) fitPoints(picks);
   };
+  showPicks();
+
+  const find = async () => {
+    const msg = (cls, t) => ($("#bizMsg").innerHTML = t ? `<div class="note ${cls}">${t}</div>` : "");
+    const country = $("#bizCountry").value;
+    draft.country = +country;
+    const btn = $("#bizSearch");
+    const label = btn.textContent;
+    const busy = (on) => { btn.disabled = on; btn.textContent = on ? "Searching…" : label; };
+    try {
+      if (how === "id") {
+        const raw = $("#bizId").value.trim();
+        draft.findId = raw; store.set("gg.draft", draft);
+        if (!raw) return msg("err", "Paste a Google Maps link, a CID or a Place ID.");
+        const p = parseLookup(raw);
+        if (p.short) return msg("err", "Short links (maps.app.goo.gl) don't include the business ID. Open the link, then copy the long address from the browser bar and paste that here.");
+        if (!p.cid && !p.placeId && !(p.name && p.lat != null)) return msg("err", "That doesn't look like a Maps link, a CID (a long number) or a Place ID (starts with ChIJ).");
+        busy(true); msg("", "");
+        const at = p.lat != null ? { lat: p.lat, lng: p.lng } : null;
+        if (isDemo()) {
+          const spot = at || (await geocode(countryName(country), ""));
+          picks = demoBusinesses(p.name || "Demo business", spot).slice(0, 1).map((x) => ({ ...x, cid: p.cid || null, placeId: p.placeId || null }));
+        } else if (p.cid || p.placeId) {
+          picks = await lookupById(p, at, country, draft.lang);
+          if (!picks.length && p.name && at) picks = (await searchNear(p.name, at, draft.lang, 17)).slice(0, 3);
+          if (!picks.length) throw new Error("Google didn't return a business for that ID. Check it, or try the Maps link instead.");
+        } else {
+          picks = await searchNear(p.name, at, draft.lang, 17);
+          if (!picks.length) throw new Error("No business with that name at the link's location.");
+        }
+        if (picks.length === 1) { const { dist, match, score, ...biz } = picks[0]; draft.business = biz; picks = []; busy(false); return renderNew(); }
+        showPicks();
+        msg("", "Pick the right listing.");
+      } else {
+        const name = $("#bizName").value.trim(), addr = $("#bizAddr").value.trim();
+        draft.findName = name; draft.findAddr = addr; store.set("gg.draft", draft);
+        if (!name) return msg("err", "Type the business name as it appears on Google Maps.");
+        if (!addr) return msg("err", "Add the address, or at least the area and city.");
+        const asLink = parseLookup(name);
+        if (asLink.link || asLink.cid || asLink.placeId) { draft.findBy = "id"; draft.findId = name; store.set("gg.draft", draft); renderNew(); return $("#bizSearch").click(); }
+        busy(true); msg("", "");
+        const at = await geocode(addr, countryName(country));
+        if (isDemo()) picks = demoBusinesses(name, at).map((x) => ({ ...x, dist: distanceKm(at, x), match: k0(x.name, name) }));
+        else {
+          picks = await searchNear(name, at, draft.lang, at.exact ? 16 : 14);
+          if (!picks.length) picks = await searchNear(name, at, draft.lang, 12);
+          if (!picks.length) throw new Error("No business with that name near this address. Try the name exactly as Google shows it, or use the Maps link tab.");
+        }
+        showPicks();
+        msg(at.exact ? "" : "warn", at.exact ? "Closest matches first. Pick the right listing." : "The exact street wasn't on the map, so the search used the wider area. Check the distance shown under each result.");
+      }
+    } catch (e) { msg("err", esc(e.message)); }
+    busy(false);
+  };
+  const k0 = (a, b) => nameScore(a, b);
+  $("#bizSearch").onclick = find;
+  $$("#bizName,#bizAddr,#bizId").forEach((el) => el.addEventListener("keydown", (e) => { if (e.key === "Enter") find(); }));
+  wireRun();
+
+  function wireRun() {
+    $("#run").onclick = () => {
+      refresh();
+      const msg = (t) => ($("#runMsg").innerHTML = `<div class="note err">${t}</div>`);
+      if (!draft.business) return msg("Choose the business first.");
+      if (!draft.keywords.length) { $("#kw").focus(); return msg("Add at least one keyword."); }
+      const g = newGroup(draft);
+      saveGroup(g);
+      location.hash = "#/scan/" + g.id;
+      runGroup(g);
+    };
+  }
 }
 
 /* ───────────────────────── sheet: results ───────────────────────── */
