@@ -149,6 +149,7 @@ function placeFromItem(it) {
     cid: it.cid ?? null,
     claimed: it.is_claimed ?? null,
     website: it.domain ?? it.url ?? "",
+    phone: it.phone ?? "",
   };
 }
 function itemsToPlaces(items) {
@@ -625,6 +626,7 @@ function go() {
   route.id = id || null;
   $$(".rail a[data-nav]").forEach((a) => a.classList.toggle("active", a.dataset.nav === route.view || (route.view === "scan" && a.dataset.nav === "scans")));
   closeDrawer();
+  stopMapPick();
   const isPage = route.view === "scans" || route.view === "settings";
   $("#page").classList.toggle("hidden", !isPage);
   $("#sheet").classList.toggle("hidden", isPage);
@@ -832,49 +834,83 @@ function previewGrid() {
 
 function bizCard(b) {
   const maps = b.cid ? `https://www.google.com/maps?cid=${encodeURIComponent(b.cid)}` : b.placeId ? `https://www.google.com/maps/place/?q=place_id:${encodeURIComponent(b.placeId)}` : null;
-  return `<div class="chosen"><span class="pinmark">${ICON.pin}</span><div class="chosen-body"><b>${esc(b.name)}</b><span>${esc(b.address || `${b.lat}, ${b.lng}`)}</span>${b.rating != null ? `<span>${fmt(b.rating)} ★ (${fmt(b.reviews || 0, 0)} reviews)${b.category ? `, ${esc(b.category)}` : ""}</span>` : ""}
+  const facts = [
+    b.category && esc(b.category),
+    b.rating != null && `${fmt(b.rating)} ★ (${fmt(b.reviews || 0, 0)} reviews)`,
+    b.phone && esc(b.phone),
+    b.website && esc(String(b.website).replace(/^https?:\/\//, "").replace(/\/$/, "")),
+    b.claimed === false && "Not claimed",
+  ].filter(Boolean);
+  return `<div class="chosen"><span class="pinmark">${ICON.pin}</span><div class="chosen-body"><b>${esc(b.name)}</b>
+    <span>${esc(b.address || `${b.lat}, ${b.lng}`)}</span>
+    ${facts.length ? `<span>${facts.join("<br>")}</span>` : ""}
     ${b.cid || b.placeId ? `<span class="ids">${b.cid ? `CID ${esc(b.cid)}` : ""}${b.cid && b.placeId ? "<br>" : ""}${b.placeId ? `Place ID ${esc(b.placeId)}` : ""}</span>` : ""}
+    ${b.demo ? `<span class="tag warn" style="margin-top:6px;display:inline-block">Demo business, not real</span>` : ""}
     ${maps ? `<a href="${maps}" target="_blank" rel="noopener" class="small-link">Open on Google Maps</a>` : ""}</div><button class="btn sm" id="bizChange">Change</button></div>`;
 }
 
+/** Reads the text the Google Maps app shares: name, address and a short link on separate lines. */
+function parseShared(raw) {
+  const lines = raw.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+  const url = lines.find((l) => /^https?:\/\//i.test(l)) || "";
+  const text = lines.filter((l) => !/^https?:\/\//i.test(l) && !/^\+?[\d\s-]{7,}$/.test(l));
+  return { url, name: text[0] || "", address: text.slice(1).find((l) => /,|\d/.test(l)) || text[1] || "" };
+}
+
+let mapClick = null; // the map's click handler while "Pin on map" is open
+function stopMapPick() { if (mapClick) { map.off("click", mapClick); mapClick = null; $("#map").style.cursor = ""; } }
+
 function renderNew() {
+  stopMapPick();
   const b = draft.business;
   const demo = isDemo();
-  const how = draft.findBy === "id" ? "id" : "address";
+  const how = ["address", "id", "pin"].includes(draft.findBy) ? draft.findBy : "address";
   const countryOpts = COUNTRIES.map((c) => `<option value="${c.code}" ${+draft.country === c.code ? "selected" : ""}>${c.name}</option>`).join("");
+  const pin = draft.pin;
   $("#sheet").innerHTML = `
     <div class="sheet-head">
       <h1>New grid scan</h1>
       <p class="lede">See where a business ranks on Google Maps from every point around it.</p>
-      ${demo ? `<div class="note warn">Demo data is on, so businesses and results are made up. <a href="#/settings">Connect DataForSEO</a> to find real listings.</div>` : ""}
+      ${demo ? `<div class="note warn"><b>Demo mode.</b> Searches return made-up businesses. <a href="#/settings">Connect DataForSEO</a> in this browser to find real listings.</div>` : ""}
     </div>
     <div class="sheet-body">
       <div class="step ${b ? "done" : ""}">
         <p class="step-title"><span class="n">1</span>Business</p>
         ${b ? bizCard(b) : `
-          <div class="seg" id="findBy" role="tablist" aria-label="Find the business by">
-            <button data-v="address" class="${how === "address" ? "on" : ""}">Name and address</button>
-            <button data-v="id" class="${how === "id" ? "on" : ""}">Maps link, CID or Place ID</button>
+          <div class="seg seg3" id="findBy" role="tablist" aria-label="Find the business by">
+            <button data-v="address" class="${how === "address" ? "on" : ""}">Address</button>
+            <button data-v="id" class="${how === "id" ? "on" : ""}">Link or ID</button>
+            <button data-v="pin" class="${how === "pin" ? "on" : ""}">Pin on map</button>
           </div>
           ${how === "address" ? `
             <label for="bizName">Business name <span class="hint">as it appears on Google Maps</span></label>
             <input type="text" id="bizName" placeholder="Smile Dental Clinic" value="${esc(draft.findName || "")}">
             <label for="bizAddr">Address</label>
             <input type="text" id="bizAddr" placeholder="12 Bosan Road, Gulgasht Colony, Multan" value="${esc(draft.findAddr || draft.city || "")}">
-            <p class="hint" style="margin:6px 0 0">The full street address works best. The search looks for the name right there and lists the closest matches first.</p>
-          ` : `
-            <label for="bizId">Google Maps link, CID or Place ID</label>
-            <input type="text" id="bizId" placeholder="https://www.google.com/maps/place/… or 1234567890123456789" value="${esc(draft.findId || "")}" spellcheck="false">
-            <details class="help"><summary>Where do I find these?</summary>
+            <p class="hint" style="margin:6px 0 0">The full street address works best. The closest matches with the same name come first.</p>
+          ` : how === "id" ? `
+            <label for="bizId">Paste a link, ID, coordinates or shared text</label>
+            <textarea id="bizId" rows="4" style="min-height:104px" spellcheck="false" placeholder="https://www.google.com/maps/place/…&#10;or 1234567890123456789 (CID)&#10;or ChIJ… (Place ID)&#10;or 30.2001, 71.4702">${esc(draft.findId || "")}</textarea>
+            <label for="bizIdName">Business name <span class="hint">(needed only with coordinates)</span></label>
+            <input type="text" id="bizIdName" placeholder="Smile Dental Clinic" value="${esc(draft.findIdName || "")}">
+            <details class="help"><summary>What can I paste?</summary>
               <ul>
-                <li><b>Maps link:</b> open the business on Google Maps in a computer browser and copy the address bar. Short links (maps.app.goo.gl) don't carry the ID: open them first, then copy the long link.</li>
-                <li><b>CID:</b> the long number in a link like google.com/maps?cid=…, or in "ludocid=" on Google Search.</li>
-                <li><b>Place ID:</b> starts with "ChIJ". Google's Place ID Finder shows it for any business.</li>
+                <li><b>Google Maps link</b> from a computer browser's address bar. It carries the business ID and its coordinates.</li>
+                <li><b>Shared text from the Google Maps app</b>: tap Share, Copy, and paste it all here. The name and address in it are used to find the listing.</li>
+                <li><b>CID</b>: the long number in google.com/maps?cid=…</li>
+                <li><b>Place ID</b>: starts with "ChIJ".</li>
+                <li><b>Coordinates</b> like 30.2001, 71.4702, with the business name above.</li>
               </ul>
-            </details>`}
-          <label for="bizCountry">Country</label>
-          <select id="bizCountry">${countryOpts}</select>
-          <button class="btn primary block" id="bizSearch" style="margin-top:14px">${how === "id" ? "Look up business" : "Find business"}</button>
+            </details>
+          ` : `
+            <div class="pinbox ${pin ? "set" : ""}">${pin ? `<b>Pin placed</b><span>${pin.lat.toFixed(5)}, ${pin.lng.toFixed(5)}</span><span class="hint">Click the map again to move it.</span>` : `<b>Click the business on the map</b><span class="hint">Zoom in on the map and click where the business is.</span>`}</div>
+            <label for="pinSearch">Go to area <span class="hint">(optional)</span></label>
+            <div class="row"><input type="text" id="pinSearch" placeholder="Gulgasht Colony, Multan" value="${esc(draft.pinArea || "")}"><button class="btn" id="pinGo" style="flex:none">Go</button></div>
+            <label for="pinName">Business name</label>
+            <input type="text" id="pinName" placeholder="Smile Dental Clinic" value="${esc(draft.pinName || "")}">
+          `}
+          ${how !== "pin" ? `<label for="bizCountry">Country</label><select id="bizCountry">${countryOpts}</select>` : ""}
+          <button class="btn primary block" id="bizSearch" style="margin-top:14px">${how === "id" ? "Look up business" : how === "pin" ? "Find businesses at the pin" : "Find business"}</button>
           <div id="bizMsg"></div>
           <div class="picks" id="picks"></div>`}
       </div>
@@ -937,89 +973,145 @@ function renderNew() {
   }
   $$("#gSpacing,#gZoom,#gLang,#kw").forEach((el) => el.addEventListener("input", refresh));
   refresh();
-  if (!b) { gridLayer.clearLayers(); bizLayer.clearLayers(); }
-
+  wireRun();
   if (b) {
     $("#bizChange").onclick = () => { draft.business = null; picks = []; renderNew(); };
-    return wireRun();
+    return;
   }
+  gridLayer.clearLayers(); bizLayer.clearLayers();
 
   $$("#findBy button").forEach((btn) => (btn.onclick = () => { draft.findBy = btn.dataset.v; picks = []; store.set("gg.draft", draft); renderNew(); }));
+  const choose = (k) => { const { dist, match, score, ...biz } = picks[k]; draft.business = biz; picks = []; renderNew(); };
   const showPicks = () => {
-    $("#picks").innerHTML = picks.map((r, k) => `<button class="pick" data-k="${k}"><b>${esc(r.name)}</b><span class="addr">${esc(r.address || "")}${r.category ? ` · ${esc(r.category)}` : ""}</span>${r.dist != null ? `<span class="addr">${r.dist < 1 ? Math.round(r.dist * 1000) + " m" : fmt(r.dist, 1) + " km"} from the address${r.match >= 0.99 ? ", same name" : ""}</span>` : ""}${r.rating != null ? `<span class="stars">${fmt(r.rating)} ★<br>${fmt(r.reviews || 0, 0)}</span>` : ""}</button>`).join("");
+    $("#picks").innerHTML = picks.map((r, k) => `<button class="pick" data-k="${k}"><b>${esc(r.name)}${r.demo ? ' <span class="tag warn">Demo</span>' : ""}</b><span class="addr">${esc(r.address || "")}${r.category ? ` · ${esc(r.category)}` : ""}</span>${r.dist != null ? `<span class="addr">${r.dist < 1 ? Math.round(r.dist * 1000) + " m" : fmt(r.dist, 1) + " km"} away${r.match >= 0.99 ? ", same name" : ""}</span>` : ""}${r.rating != null ? `<span class="stars">${fmt(r.rating)} ★<br>${fmt(r.reviews || 0, 0)}</span>` : ""}</button>`).join("");
     $$("#picks .pick").forEach((el) => {
-      el.onclick = () => { const { dist, match, score, ...biz } = picks[+el.dataset.k]; draft.business = biz; picks = []; renderNew(); };
+      el.onclick = () => choose(+el.dataset.k);
       el.onmouseenter = () => { const r = picks[+el.dataset.k]; map.panTo([r.lat, r.lng]); };
     });
     bizLayer.clearLayers();
+    if (how === "pin" && draft.pin) L.marker([draft.pin.lat, draft.pin.lng], { icon: L.divIcon({ className: "", html: '<div class="droppin"></div>', iconSize: [22, 22], iconAnchor: [11, 11] }), interactive: false }).addTo(bizLayer);
     for (const r of picks) L.marker([r.lat, r.lng], { icon: bizIcon() }).bindTooltip(esc(r.name)).addTo(bizLayer);
-    if (picks.length) fitPoints(picks);
+    if (picks.length) fitPoints(how === "pin" && draft.pin ? [...picks, draft.pin] : picks);
   };
   showPicks();
+  const msg = (cls, t) => ($("#bizMsg").innerHTML = t ? `<div class="note ${cls}">${t}</div>` : "");
+
+  // Pin on map: clicking the map places the pin.
+  if (how === "pin") {
+    $("#map").style.cursor = "crosshair";
+    mapClick = (e) => {
+      draft.pin = { lat: +e.latlng.lat.toFixed(6), lng: +e.latlng.lng.toFixed(6) };
+      draft.pinName = $("#pinName").value.trim();
+      store.set("gg.draft", draft);
+      picks = [];
+      const z = map.getZoom();
+      renderNew();
+      map.setView([draft.pin.lat, draft.pin.lng], Math.max(z, 15));
+      showPinOnly();
+    };
+    map.on("click", mapClick);
+    const showPinOnly = () => {
+      bizLayer.clearLayers();
+      if (draft.pin) L.marker([draft.pin.lat, draft.pin.lng], { icon: L.divIcon({ className: "", html: '<div class="droppin"></div>', iconSize: [22, 22], iconAnchor: [11, 11] }), interactive: false }).addTo(bizLayer);
+    };
+    showPinOnly();
+    if (draft.pin && !picks.length) map.setView([draft.pin.lat, draft.pin.lng], Math.max(map.getZoom(), 15));
+    $("#pinGo").onclick = async () => {
+      const q = $("#pinSearch").value.trim();
+      draft.pinArea = q; store.set("gg.draft", draft);
+      if (!q) return msg("err", "Type an area or city to move the map there.");
+      try { const at = await geocode(q, countryName(draft.country)); map.setView([at.lat, at.lng], 16); msg("", "Now click the business on the map."); }
+      catch (e) { msg("err", esc(e.message)); }
+    };
+    $("#pinSearch").addEventListener("keydown", (e) => { if (e.key === "Enter") $("#pinGo").click(); });
+  }
 
   const find = async () => {
-    const msg = (cls, t) => ($("#bizMsg").innerHTML = t ? `<div class="note ${cls}">${t}</div>` : "");
-    const country = $("#bizCountry").value;
-    draft.country = +country;
+    if ($("#bizCountry")) draft.country = +$("#bizCountry").value;
+    const country = draft.country;
     const btn = $("#bizSearch");
     const label = btn.textContent;
     const busy = (on) => { btn.disabled = on; btn.textContent = on ? "Searching…" : label; };
+    const fakeOr = async (name, at, real) => (isDemo() ? demoBusinesses(name || "Demo business", at).map((x) => ({ ...x, demo: true, dist: distanceKm(at, x), match: nameScore(x.name, name) })) : real());
     try {
-      if (how === "id") {
-        const raw = $("#bizId").value.trim();
-        draft.findId = raw; store.set("gg.draft", draft);
-        if (!raw) return msg("err", "Paste a Google Maps link, a CID or a Place ID.");
-        const p = parseLookup(raw);
-        if (p.short) return msg("err", "Short links (maps.app.goo.gl) don't include the business ID. Open the link, then copy the long address from the browser bar and paste that here.");
-        if (!p.cid && !p.placeId && !(p.name && p.lat != null)) return msg("err", "That doesn't look like a Maps link, a CID (a long number) or a Place ID (starts with ChIJ).");
+      if (how === "pin") {
+        const name = $("#pinName").value.trim();
+        draft.pinName = name; store.set("gg.draft", draft);
+        if (!draft.pin) return msg("err", "Click the business on the map first.");
+        if (!name) return msg("err", "Type the business name, so the search knows what to look for at the pin.");
         busy(true); msg("", "");
+        picks = await fakeOr(name, draft.pin, async () => {
+          let r = await searchNear(name, draft.pin, draft.lang, 17);
+          if (!r.length) r = await searchNear(name, draft.pin, draft.lang, 15);
+          return r.sort((x, y) => (y.match >= 0.5) - (x.match >= 0.5) || x.dist - y.dist);
+        });
+        if (!picks.length) throw new Error("Nothing with that name near the pin. Check the name, or move the pin closer.");
+        showPicks();
+        msg("", "Nearest matches first. Pick the right listing.");
+      } else if (how === "id") {
+        const raw = $("#bizId").value.trim();
+        const typedName = $("#bizIdName").value.trim();
+        draft.findId = raw; draft.findIdName = typedName; store.set("gg.draft", draft);
+        if (!raw) return msg("err", "Paste a Google Maps link, a CID, a Place ID, coordinates, or the text shared from the Maps app.");
+        const shared = parseShared(raw);
+        const p = parseLookup(shared.url || raw.split(/\r?\n/)[0]);
         const at = p.lat != null ? { lat: p.lat, lng: p.lng } : null;
-        if (isDemo()) {
-          const spot = at || (await geocode(countryName(country), ""));
-          picks = demoBusinesses(p.name || "Demo business", spot).slice(0, 1).map((x) => ({ ...x, cid: p.cid || null, placeId: p.placeId || null }));
-        } else if (p.cid || p.placeId) {
-          picks = await lookupById(p, at, country, draft.lang);
-          if (!picks.length && p.name && at) picks = (await searchNear(p.name, at, draft.lang, 17)).slice(0, 3);
-          if (!picks.length) throw new Error("Google didn't return a business for that ID. Check it, or try the Maps link instead.");
+        const name = p.name || typedName || (raw.includes("\n") ? shared.name : "");
+        busy(true); msg("", "");
+        if (p.cid || p.placeId) {
+          picks = await fakeOr(name, at || (await geocode(countryName(country), "")), async () => {
+            let r = await lookupById(p, at, country, draft.lang);
+            if (!r.length && name && at) r = (await searchNear(name, at, draft.lang, 17)).slice(0, 3);
+            return r;
+          });
+          if (!picks.length) throw new Error("Google didn't return a business for that ID. Check it, or paste the full Maps link instead.");
+        } else if (at) {
+          if (!name) { busy(false); $("#bizIdName").focus(); return msg("err", "Add the business name above, so the search knows what to look for at these coordinates."); }
+          picks = await fakeOr(name, at, () => searchNear(name, at, draft.lang, 17));
+          if (!picks.length) throw new Error("No business with that name at these coordinates.");
+        } else if (p.short || raw.includes("\n")) {
+          if (!shared.name || !shared.address) { busy(false); return msg("err", "Short links (maps.app.goo.gl) don't carry the business ID. In the Google Maps app tap Share, then Copy, and paste the whole text (name, address and link). Or open the link in a browser and paste the long link from the address bar."); }
+          const spot = await geocode(shared.address, countryName(country));
+          picks = await fakeOr(shared.name, spot, () => searchNear(shared.name, spot, draft.lang, spot.exact ? 16 : 14));
+          if (!picks.length) throw new Error("No business with that name near the shared address. Try the Name and address tab.");
         } else {
-          picks = await searchNear(p.name, at, draft.lang, 17);
-          if (!picks.length) throw new Error("No business with that name at the link's location.");
+          busy(false);
+          return msg("err", "That doesn't look like a Maps link, a CID (a long number), a Place ID (starts with ChIJ) or coordinates.");
         }
-        if (picks.length === 1) { const { dist, match, score, ...biz } = picks[0]; draft.business = biz; picks = []; busy(false); return renderNew(); }
+        if (picks.length === 1) { busy(false); return choose(0); }
         showPicks();
         msg("", "Pick the right listing.");
       } else {
         const name = $("#bizName").value.trim(), addr = $("#bizAddr").value.trim();
         draft.findName = name; draft.findAddr = addr; store.set("gg.draft", draft);
         if (!name) return msg("err", "Type the business name as it appears on Google Maps.");
-        if (!addr) return msg("err", "Add the address, or at least the area and city.");
         const asLink = parseLookup(name);
-        if (asLink.link || asLink.cid || asLink.placeId) { draft.findBy = "id"; draft.findId = name; store.set("gg.draft", draft); renderNew(); return $("#bizSearch").click(); }
+        if (asLink.link || asLink.cid || asLink.placeId || asLink.lat != null) { draft.findBy = "id"; draft.findId = name; store.set("gg.draft", draft); renderNew(); return $("#bizSearch").click(); }
+        if (!addr) return msg("err", "Add the address, or at least the area and city.");
         busy(true); msg("", "");
         const at = await geocode(addr, countryName(country));
-        if (isDemo()) picks = demoBusinesses(name, at).map((x) => ({ ...x, dist: distanceKm(at, x), match: k0(x.name, name) }));
-        else {
-          picks = await searchNear(name, at, draft.lang, at.exact ? 16 : 14);
-          if (!picks.length) picks = await searchNear(name, at, draft.lang, 12);
-          if (!picks.length) throw new Error("No business with that name near this address. Try the name exactly as Google shows it, or use the Maps link tab.");
-        }
+        picks = await fakeOr(name, at, async () => {
+          let r = await searchNear(name, at, draft.lang, at.exact ? 16 : 14);
+          if (!r.length) r = await searchNear(name, at, draft.lang, 12);
+          return r;
+        });
+        if (!picks.length) throw new Error("No business with that name near this address. Try the name exactly as Google shows it, or use the Link or ID tab.");
         showPicks();
-        msg(at.exact ? "" : "warn", at.exact ? "Closest matches first. Pick the right listing." : "The exact street wasn't on the map, so the search used the wider area. Check the distance shown under each result.");
+        msg(at.exact ? "" : "warn", at.exact ? "Closest matches first. Pick the right listing." : "The exact street wasn't found on the map, so the search used the wider area. Check the distance under each result, or use Pin on map.");
       }
     } catch (e) { msg("err", esc(e.message)); }
     busy(false);
   };
-  const k0 = (a, b) => nameScore(a, b);
   $("#bizSearch").onclick = find;
-  $$("#bizName,#bizAddr,#bizId").forEach((el) => el.addEventListener("keydown", (e) => { if (e.key === "Enter") find(); }));
-  wireRun();
+  $$("#bizName,#bizAddr,#bizIdName,#pinName").forEach((el) => el.addEventListener("keydown", (e) => { if (e.key === "Enter") find(); }));
 
   function wireRun() {
     $("#run").onclick = () => {
       refresh();
-      const msg = (t) => ($("#runMsg").innerHTML = `<div class="note err">${t}</div>`);
-      if (!draft.business) return msg("Choose the business first.");
-      if (!draft.keywords.length) { $("#kw").focus(); return msg("Add at least one keyword."); }
+      const m = (t) => ($("#runMsg").innerHTML = `<div class="note err">${t}</div>`);
+      if (!draft.business) return m("Choose the business first.");
+      if (!draft.keywords.length) { $("#kw").focus(); return m("Add at least one keyword."); }
+      stopMapPick();
       const g = newGroup(draft);
       saveGroup(g);
       location.hash = "#/scan/" + g.id;
