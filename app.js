@@ -611,7 +611,7 @@ function fitPoints(pts) {
   const sheetW = $("#sheet").offsetWidth || 400;
   map.fitBounds(L.latLngBounds(pts.map((p) => [p.lat, p.lng])), {
     paddingTopLeft: wide ? [sheetW + 50, 70] : [30, 60],
-    paddingBottomRight: wide ? [50, 70] : [30, 40],
+    paddingBottomRight: wide ? [50, 70] : [30, 80],
     maxZoom: 16,
   });
 }
