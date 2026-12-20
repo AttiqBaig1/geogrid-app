@@ -526,9 +526,9 @@ function newGroup(draft) {
 let map, gridLayer, bizLayer;
 function initMap() {
   map = L.map("map", { zoomControl: true, attributionControl: true }).setView([30.1575, 71.5249], 12);
-  L.tileLayer("https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png", {
-    maxZoom: 19, subdomains: "abcd",
-    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> &copy; <a href="https://carto.com/attributions">CARTO</a>',
+  L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+    maxZoom: 19,
+    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
   }).addTo(map);
   gridLayer = L.layerGroup().addTo(map);
   bizLayer = L.layerGroup().addTo(map);
@@ -1024,7 +1024,7 @@ async function drawReport(group, scan, withTiles) {
     const tiles = [];
     for (let tx = Math.floor(ox / T); tx <= Math.floor((ox + W) / T); tx++)
       for (let ty = Math.floor(oy / T); ty <= Math.floor((oy + MAP_H) / T); ty++)
-        tiles.push(loadImg(`https://${"abcd"[(tx + ty) & 3]}.basemaps.cartocdn.com/rastertiles/voyager/${z}/${tx}/${ty}@2x.png`).then((img) => c.drawImage(img, tx * T - ox, ty * T - oy + HEAD, T + 0.5, T + 0.5)).catch(() => {}));
+        tiles.push(loadImg(`https://tile.openstreetmap.org/${z}/${tx}/${ty}.png`).then((img) => c.drawImage(img, tx * T - ox, ty * T - oy + HEAD, T + 0.5, T + 0.5)).catch(() => {}));
     await Promise.all(tiles);
   }
   const who = view.competitor || scan.targetKey;
@@ -1040,7 +1040,7 @@ async function drawReport(group, scan, withTiles) {
     c.fillText(String(text), x, y + 1);
   }
   c.restore();
-  if (withTiles) { c.fillStyle = "rgba(255,255,255,.8)"; c.fillRect(W - 250, HEAD + MAP_H - 22, 250, 22); c.fillStyle = "#555"; c.font = font(400, 12); c.textAlign = "right"; c.textBaseline = "middle"; c.fillText("© OpenStreetMap contributors © CARTO", W - 8, HEAD + MAP_H - 11); }
+  if (withTiles) { c.fillStyle = "rgba(255,255,255,.8)"; c.fillRect(W - 200, HEAD + MAP_H - 22, 200, 22); c.fillStyle = "#555"; c.font = font(400, 12); c.textAlign = "right"; c.textBaseline = "middle"; c.fillText("© OpenStreetMap contributors", W - 8, HEAD + MAP_H - 11); }
 
   // Header
   c.fillStyle = accent; c.fillRect(0, 0, W, 8);

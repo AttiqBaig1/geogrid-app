@@ -26,7 +26,7 @@ Without a login, or with "Use demo data" ticked, scans use made-up data and cost
 
 ## Privacy
 
-The DataForSEO login is stored only in your browser (or only for the session if "Remember" is off) and is sent only to `api.dataforseo.com`. Scans are stored in your browser's local storage. Location search uses OpenStreetMap Nominatim; map tiles come from CARTO / OpenStreetMap.
+The DataForSEO login is stored only in your browser (or only for the session if "Remember" is off) and is sent only to `api.dataforseo.com`. Scans are stored in your browser's local storage. Location search uses OpenStreetMap Nominatim; map tiles come from OpenStreetMap.
 
 ## Files
 
