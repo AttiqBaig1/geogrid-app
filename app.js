@@ -199,29 +199,39 @@ function gridPoints(center, size, spacing, unit) {
   return out;
 }
 const COUNTRIES = [
-  { code: 2586, name: "Pakistan" }, { code: 2784, name: "United Arab Emirates" }, { code: 2682, name: "Saudi Arabia" },
-  { code: 2840, name: "United States" }, { code: 2826, name: "United Kingdom" }, { code: 2124, name: "Canada" },
-  { code: 2036, name: "Australia" }, { code: 2356, name: "India" },
+  { code: 0, iso: "", name: "Any country" },
+  { code: 2586, iso: "pk", name: "Pakistan" }, { code: 2784, iso: "ae", name: "United Arab Emirates" }, { code: 2682, iso: "sa", name: "Saudi Arabia" },
+  { code: 2634, iso: "qa", name: "Qatar" }, { code: 2414, iso: "kw", name: "Kuwait" }, { code: 2512, iso: "om", name: "Oman" }, { code: 2048, iso: "bh", name: "Bahrain" },
+  { code: 2702, iso: "sg", name: "Singapore" }, { code: 2458, iso: "my", name: "Malaysia" }, { code: 2356, iso: "in", name: "India" }, { code: 2050, iso: "bd", name: "Bangladesh" },
+  { code: 2840, iso: "us", name: "United States" }, { code: 2124, iso: "ca", name: "Canada" }, { code: 2826, iso: "gb", name: "United Kingdom" }, { code: 2372, iso: "ie", name: "Ireland" },
+  { code: 2036, iso: "au", name: "Australia" }, { code: 2554, iso: "nz", name: "New Zealand" }, { code: 2710, iso: "za", name: "South Africa" },
+  { code: 2276, iso: "de", name: "Germany" }, { code: 2250, iso: "fr", name: "France" }, { code: 2528, iso: "nl", name: "Netherlands" }, { code: 2724, iso: "es", name: "Spain" }, { code: 2380, iso: "it", name: "Italy" },
+  { code: 2792, iso: "tr", name: "Turkey" },
 ];
-const countryName = (code) => COUNTRIES.find((c) => c.code === +code)?.name || "";
+const countryOf = (code) => COUNTRIES.find((c) => c.code === +code) || COUNTRIES[0];
+const countryName = (code) => countryOf(code).name.replace("Any country", "");
 
-async function geocodeOnce(q) {
-  const res = await fetch("https://nominatim.openstreetmap.org/search?format=json&limit=1&q=" + encodeURIComponent(q), { headers: { "Accept-Language": "en" } });
+async function geocodeOnce(q, iso) {
+  const url = "https://nominatim.openstreetmap.org/search?format=json&limit=1&q=" + encodeURIComponent(q) + (iso ? "&countrycodes=" + iso : "");
+  const res = await fetch(url, { headers: { "Accept-Language": "en" } });
   if (!res.ok) throw new Error("Location search isn't answering. Try again in a moment.");
   const j = await res.json();
   return j.length ? { lat: +j[0].lat, lng: +j[0].lon, label: j[0].display_name } : null;
 }
-/** Finds an address; if the full street address isn't known, tries it with the first parts removed. */
-async function geocode(q, country) {
+/** Finds an address, first in the chosen country, then anywhere; if the street isn't known, tries it with the first parts removed. */
+async function geocode(q, countryCode) {
+  const iso = typeof countryCode === "number" || /^\d+$/.test(String(countryCode)) ? countryOf(countryCode).iso : "";
   const parts = q.split(",").map((s) => s.trim()).filter(Boolean);
-  const withCountry = (s) => (country && !norm(s).includes(norm(country)) ? `${s}, ${country}` : s);
+  let tries = 0;
   for (let k = 0; k < Math.max(1, parts.length); k++) {
     const attempt = parts.slice(k).join(", ") || q;
-    const hit = await geocodeOnce(withCountry(attempt));
-    if (hit) return { ...hit, exact: k === 0 };
-    if (k < parts.length - 1) await sleep(1100); // Nominatim asks for at most one request a second
+    for (const restrict of iso ? [iso, ""] : [""]) {
+      if (tries++) await sleep(1100); // Nominatim asks for at most one request a second
+      const hit = await geocodeOnce(attempt, restrict);
+      if (hit) return { ...hit, exact: k === 0, outside: !!iso && !restrict };
+    }
   }
-  throw new Error(`Couldn't find "${q}" on the map. Check the spelling, or add the city.`);
+  throw new Error(`Couldn't find "${q}" on the map. Check the spelling, or add the city and country.`);
 }
 
 /** Reads a Google Maps link, a CID, a Place ID, or "lat, lng". */
@@ -1020,7 +1030,7 @@ function renderNew() {
       const q = $("#pinSearch").value.trim();
       draft.pinArea = q; store.set("gg.draft", draft);
       if (!q) return msg("err", "Type an area or city to move the map there.");
-      try { const at = await geocode(q, countryName(draft.country)); map.setView([at.lat, at.lng], 16); msg("", "Now click the business on the map."); }
+      try { const at = await geocode(q, draft.country); map.setView([at.lat, at.lng], 16); msg("", "Now click the business on the map."); }
       catch (e) { msg("err", esc(e.message)); }
     };
     $("#pinSearch").addEventListener("keydown", (e) => { if (e.key === "Enter") $("#pinGo").click(); });
@@ -1059,7 +1069,7 @@ function renderNew() {
         const name = p.name || typedName || (raw.includes("\n") ? shared.name : "");
         busy(true); msg("", "");
         if (p.cid || p.placeId) {
-          picks = await fakeOr(name, at || (await geocode(countryName(country), "")), async () => {
+          picks = await fakeOr(name, at || (isDemo() ? await geocode(countryName(country) || "Pakistan", 0) : null), async () => {
             let r = await lookupById(p, at, country, draft.lang);
             if (!r.length && name && at) r = (await searchNear(name, at, draft.lang, 17)).slice(0, 3);
             return r;
@@ -1071,7 +1081,7 @@ function renderNew() {
           if (!picks.length) throw new Error("No business with that name at these coordinates.");
         } else if (p.short || raw.includes("\n")) {
           if (!shared.name || !shared.address) { busy(false); return msg("err", "Short links (maps.app.goo.gl) don't carry the business ID. In the Google Maps app tap Share, then Copy, and paste the whole text (name, address and link). Or open the link in a browser and paste the long link from the address bar."); }
-          const spot = await geocode(shared.address, countryName(country));
+          const spot = await geocode(shared.address, country);
           picks = await fakeOr(shared.name, spot, () => searchNear(shared.name, spot, draft.lang, spot.exact ? 16 : 14));
           if (!picks.length) throw new Error("No business with that name near the shared address. Try the Name and address tab.");
         } else {
@@ -1089,7 +1099,7 @@ function renderNew() {
         if (asLink.link || asLink.cid || asLink.placeId || asLink.lat != null) { draft.findBy = "id"; draft.findId = name; store.set("gg.draft", draft); renderNew(); return $("#bizSearch").click(); }
         if (!addr) return msg("err", "Add the address, or at least the area and city.");
         busy(true); msg("", "");
-        const at = await geocode(addr, countryName(country));
+        const at = await geocode(addr, country);
         picks = await fakeOr(name, at, async () => {
           let r = await searchNear(name, at, draft.lang, at.exact ? 16 : 14);
           if (!r.length) r = await searchNear(name, at, draft.lang, 12);
@@ -1097,7 +1107,7 @@ function renderNew() {
         });
         if (!picks.length) throw new Error("No business with that name near this address. Try the name exactly as Google shows it, or use the Link or ID tab.");
         showPicks();
-        msg(at.exact ? "" : "warn", at.exact ? "Closest matches first. Pick the right listing." : "The exact street wasn't found on the map, so the search used the wider area. Check the distance under each result, or use Pin on map.");
+        msg(at.exact && !at.outside ? "" : "warn", at.outside ? `That address isn't in ${esc(countryName(country))}, so the search used where it was found: ${esc(at.label.split(",").slice(-2).join(",").trim())}. Change Country if that's wrong.` : at.exact ? "Closest matches first. Pick the right listing." : "The exact street wasn't found on the map, so the search used the wider area. Check the distance under each result, or use Pin on map.");
       }
     } catch (e) { msg("err", esc(e.message)); }
     busy(false);
