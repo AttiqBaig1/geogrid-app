@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>GeoGrid – Local Rank Heatmaps</title>
+  <meta name="robots" content="noindex">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%2316a34a'/><g fill='white'><circle cx='9' cy='9' r='3'/><circle cx='16' cy='9' r='3'/><circle cx='23' cy='9' r='3'/><circle cx='9' cy='16' r='3'/><circle cx='16' cy='16' r='3'/><circle cx='23' cy='16' r='3'/><circle cx='9' cy='23' r='3'/><circle cx='16' cy='23' r='3'/><circle cx='23' cy='23' r='3'/></g></svg>">
+  <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="#/new" id="brand">
+      <span class="brand-mark"></span>
+      <span id="brandName">GeoGrid</span>
+    </a>
+    <nav>
+      <a href="#/new" data-nav="new">New scan</a>
+      <a href="#/history" data-nav="history">History</a>
+      <a href="#/settings" data-nav="settings">Settings</a>
+    </nav>
+    <span class="mode-badge" id="modeBadge"></span>
+  </header>
+
+  <main class="layout">
+    <aside class="panel" id="panel"></aside>
+    <section class="mapwrap">
+      <div id="map"></div>
+      <div class="legend" id="legend">
+        <span><i class="dot r1"></i>1–3</span>
+        <span><i class="dot r2"></i>4–7</span>
+        <span><i class="dot r3"></i>8–10</span>
+        <span><i class="dot r4"></i>11–20</span>
+        <span><i class="dot r0"></i>20+</span>
+      </div>
+      <div class="drawer hidden" id="drawer"></div>
+    </section>
+  </main>
+
+  <div class="toast hidden" id="toast"></div>
+
+  <script src="vendor/leaflet/leaflet.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
