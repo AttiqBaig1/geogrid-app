@@ -21,7 +21,8 @@ Without a login, or with "Use demo data" ticked, scans use made-up data and cost
 - Top results at every point, competitor list, and any competitor's grid on the map
 - Ranking factors against the top 3 (rating, reviews, category) and suggestions
 - Top-3 coverage by distance from the business
-- PNG report with your agency name, colour and logo, and CSV export
+- Ranks, heatmap and change views on the map; compare with the previous scan of the same business
+- Client report (save as PDF), PNG image with your agency name, colour and logo, and CSV export
 - Scan history saved in the browser, with backup export/import
 
 ## Privacy
@@ -30,4 +31,4 @@ The DataForSEO login is stored only in your browser (or only for the session if 
 
 ## Files
 
-`index.html`, `styles.css`, `app.js`, and Leaflet 1.9.4 in `vendor/leaflet` (BSD-2-Clause).
+`index.html`, `styles.css`, `app.js`, Leaflet 1.9.4 in `vendor/leaflet` (BSD-2-Clause) and the Public Sans font in `vendor/fonts` (OFL).
